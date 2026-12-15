@@ -60,7 +60,7 @@ Every write (hold, purchase, release) runs inside one SQLite `BEGIN IMMEDIATE` t
 
 1. Take the lock, then read `now`.
 2. The hold must exist (404), be yours (403) and be live (409, saying whether it expired, was released or was already purchased).
-3. Mark it `purchased` and insert one ticket row per ticket, and commit. Both happen or neither does.
+3. Mark it `purchased` and insert one ticket row per ticket, and commit. Both happen or neither does. A purchase buys the whole hold: there are no partial purchases.
 
 Purchase doesn't re-check availability: a live hold's tickets are already counted as taken, so turning them into sold tickets leaves sold + held unchanged.
 
@@ -288,7 +288,7 @@ I'd want to find a solution that helps secure the client while protecting the in
 - **Changing basket quantity in place,** keeping the original timer (today: release and hold again)
 - **The low-tickets notice** (the brief's stretch goal): the system proposes it and a person approves it before it's published (see below)
 - **Hold analytics:** abandoned carts, timeouts versus releases, re-holds before purchase, time from hold to purchase. The data already supports these; later, an audit log of every hold change
-- **Guest checkout** via a `holders` table, with a per-event switch to turn it off for high-demand onsales
+- **Guest checkout (not built; today you must log in):** I'd tie holds to a `holders` table so guests and logged-in users share one ID and go through the same logic, and collect an email at checkout. Guests could sidestep "one basket per person" with a fresh browser, so I'd add a per-event switch to turn guest checkout off for high-demand onsales
 - **Buyer email on tickets,** and an orders table
 
 ### Foundations
