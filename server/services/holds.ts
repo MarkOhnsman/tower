@@ -72,8 +72,13 @@ function ownLiveHold(userId: number, holdId: number, now: number): Hold {
 // No availability check needed: a live hold's tickets are already counted as taken,
 // so turning them into sold tickets leaves sold + held unchanged.
 export function purchase(userId: number, holdId: number): Ticket[] {
+  // Negative control for the proof only (UNSAFE_CHECK=time): a time read before the lock goes stale
+  // while we wait, so a hold that expired meanwhile still looks live. The proof must then catch an
+  // oversell. Local lock waits are under 1 ms, too short to hit, so this uses the time from 50 ms
+  // earlier, as if read before a 50 ms wait, the kind of wait a busy onsale can have.
+  const unsafeNow = process.env.UNSAFE_CHECK === "time" ? Date.now() - 50 : undefined;
   return immediate(() => {
-    const now = Date.now();
+    const now = unsafeNow ?? Date.now();
     const hold = ownLiveHold(userId, holdId, now);
     const db = getDb();
     db.prepare("UPDATE holds SET status = 'purchased' WHERE id = ?").run(hold.id);

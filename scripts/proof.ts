@@ -1,6 +1,8 @@
 // npm run proof: builds the app once, starts 4 `next start` processes on one SQLite file,
 // fires concurrent holds, purchases and releases at them, and exits 1 on any oversell.
-// UNSAFE_CHECK=1 npm run proof runs the negative control, which must fail.
+// Two negative controls, each of which must make it fail:
+//   UNSAFE_CHECK=1     hold() checks availability before taking the lock
+//   UNSAFE_CHECK=time  purchase() reads the time before taking the lock
 // Add `-- --skip-build` to reuse the last build.
 import Database from "better-sqlite3";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -9,7 +11,12 @@ import { readFileSync, rmSync } from "node:fs";
 const PORTS = [3201, 3202, 3203, 3204];
 const DB_PATH = "proof.db";
 const TTL_MS = 2000;
-const UNSAFE = process.env.UNSAFE_CHECK === "1";
+const UNSAFE = process.env.UNSAFE_CHECK ?? "";
+const UNSAFE_MODES: Record<string, string> = {
+  "1": "availability is checked before the lock",
+  time: "purchase reads the time before the lock",
+};
+if (UNSAFE && !UNSAFE_MODES[UNSAFE]) throw new Error(`UNSAFE_CHECK must be 1 or time, not ${UNSAFE}`);
 
 const failures: string[] = [];
 function fail(message: string) {
@@ -28,7 +35,7 @@ process.on("SIGINT", () => process.exit(130));
 async function startServers() {
   for (const port of PORTS) {
     const server = spawn("node_modules/.bin/next", ["start", "-p", String(port)], {
-      env: { ...process.env, DATABASE_PATH: DB_PATH, HOLD_TTL_SECONDS: String(TTL_MS / 1000), UNSAFE_CHECK: UNSAFE ? "1" : "0" },
+      env: { ...process.env, DATABASE_PATH: DB_PATH, HOLD_TTL_SECONDS: String(TTL_MS / 1000), UNSAFE_CHECK: UNSAFE },
       detached: true, // own process group, so the exit handler can stop it and its children
       stdio: ["ignore", "ignore", "inherit"],
     });
@@ -245,10 +252,29 @@ async function expiryRace(users: number[]) {
   }
 }
 
+// Every hold has ended (bought, released or expired), so every unsold ticket must be back on sale.
+// Catches the opposite failure to overselling: expired or released holds that never let go.
+async function releaseCheck() {
+  const { lastExpiry } = db.prepare("SELECT MAX(expires_at) AS lastExpiry FROM holds").get() as { lastExpiry: number };
+  await sleep(Math.max(0, lastExpiry - Date.now() + 50));
+  const sold = new Map(
+    (db.prepare("SELECT event_id AS id, COUNT(*) AS n FROM tickets GROUP BY event_id").all() as { id: number; n: number }[])
+      .map((r) => [r.id, r.n]),
+  );
+  const { body } = await api("GET", "/events");
+  let ok = 0;
+  for (const e of body.events) {
+    const expected = e.totalTickets - (sold.get(e.id) ?? 0);
+    if (e.available === expected) ok++;
+    else fail(`${e.name}: ${e.available} available after every hold ended, expected ${expected}`);
+  }
+  console.log(`  after the last hold expired, ${ok} of ${body.events.length} events show every unsold ticket back on sale`);
+}
+
 // ---------- Run ----------
 
 console.log(UNSAFE
-  ? "UNSAFE_CHECK=1: negative control. Availability is checked outside the lock; this run should FAIL.\n"
+  ? `UNSAFE_CHECK=${UNSAFE}: negative control. ${UNSAFE_MODES[UNSAFE]}; this run should FAIL.\n`
   : "Concurrency proof\n");
 
 if (!process.argv.includes("--skip-build")) {
@@ -275,7 +301,10 @@ await expiryRace(users);
 sampling = false;
 await sampler;
 
-console.log("\n4. Final check");
+console.log("\n4. Tickets come back");
+await releaseCheck();
+
+console.log("\n5. Final check");
 const checked = historyCheck();
 console.log(`  replayed ${checked.holds} holds across ${checked.events} events; sampler took ${samples} snapshots`);
 console.log(`  requests per server: ${PORTS.map((p) => `:${p} ${perPort.get(p)}`).join(", ")}`);
@@ -285,5 +314,5 @@ if (failures.length) {
   console.log(`\nFAIL: ${failures.length} problem(s)${UNSAFE ? " (expected: the negative control caught the unsafe check)" : ""}`);
   process.exit(1);
 }
-console.log(`\nPASS: no oversell${UNSAFE ? ". The negative control did NOT catch the unsafe check" : ""}`);
+console.log(`\nPASS: no oversell, and every unsold ticket came back on sale${UNSAFE ? ". The negative control did NOT catch the unsafe check" : ""}`);
 process.exit(0);
