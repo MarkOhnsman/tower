@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   created_at INTEGER NOT NULL DEFAULT (CAST(unixepoch('subsec') * 1000 AS INTEGER))
 );
 
--- The availability check scans these by event while holding the write lock.
-CREATE INDEX IF NOT EXISTS holds_event ON holds (event_id);
+-- The availability check reads these while holding the write lock. For holds, the index narrows
+-- the read to active holds that haven't expired, instead of every hold the event has ever had.
+CREATE INDEX IF NOT EXISTS holds_live ON holds (event_id, status, expires_at);
 CREATE INDEX IF NOT EXISTS tickets_event ON tickets (event_id);

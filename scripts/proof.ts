@@ -1,5 +1,6 @@
 // npm run proof: builds the app once, starts 4 `next start` processes on one SQLite file,
-// fires concurrent holds, purchases and releases at them, and exits 1 on any oversell.
+// fires concurrent holds, purchases and releases at them, and exits 1 on any oversell it detects,
+// on duplicate purchases or releases both succeeding, or if purchasing stops working.
 // Two negative controls, each of which must make it fail:
 //   UNSAFE_CHECK=1     hold() checks availability before taking the lock
 //   UNSAFE_CHECK=time  purchase() reads the time before taking the lock
@@ -59,8 +60,9 @@ let requestCount = 0;
 const perPort = new Map<number, number>();
 const statusCounts = new Map<number, number>();
 
-async function api(method: string, path: string, userId?: number, body?: unknown): Promise<Res> {
-  const port = PORTS[requestCount++ % PORTS.length];
+async function api(method: string, path: string, userId?: number, body?: unknown, onPort?: number): Promise<Res> {
+  const port = onPort ?? PORTS[requestCount % PORTS.length];
+  requestCount++;
   perPort.set(port, (perPort.get(port) ?? 0) + 1);
   try {
     const res = await fetch(`http://localhost:${port}/api${path}`, {
@@ -194,7 +196,9 @@ async function stampede(users: number[]) {
 async function mixedLoad(users: number[]) {
   const eventId = await createEvent("Mixed load", 300);
   const end = Date.now() + 3 * TTL_MS;
-  const n = { holds: 0, bought: 0, buyTooLate: 0, released: 0, reheld: 0, abandoned: 0 };
+  const n = { holds: 0, bought: 0, buyTooLate: 0, released: 0, reheld: 0, abandoned: 0, doubled: 0, buyVsRelease: 0 };
+  // Two requests for the same hold at once, sent to two different servers.
+  const twoServers = () => { const i = randInt(0, PORTS.length - 1); return [PORTS[i], PORTS[(i + 1) % PORTS.length]]; };
   await Promise.all(users.map(async (userId) => {
     while (Date.now() < end) {
       const h = await api("POST", `/events/${eventId}/holds`, userId, { quantity: randInt(1, 4) });
@@ -202,14 +206,42 @@ async function mixedLoad(users: number[]) {
       n.holds++;
       const holdId = h.body.hold.id;
       const roll = Math.random();
-      if (roll < 0.35) {
+      if (roll < 0.3) {
         await sleep(randInt(0, TTL_MS + 400)); // some purchases land after expiry
-        const p = await api("POST", `/holds/${holdId}/purchase`, userId);
-        p.status === 200 ? n.bought++ : n.buyTooLate++;
-      } else if (roll < 0.55) {
+        if (Math.random() < 0.3) {
+          // A double-clicked purchase: at most one may succeed.
+          const [a, b] = twoServers();
+          const both = await Promise.all([a, b].map((port) => api("POST", `/holds/${holdId}/purchase`, userId, undefined, port)));
+          const ok = both.filter((r) => r.status === 200).length;
+          if (ok > 1) fail(`Mixed load: hold ${holdId} was bought twice`);
+          ok ? n.bought++ : n.buyTooLate++;
+          n.doubled++;
+        } else {
+          const p = await api("POST", `/holds/${holdId}/purchase`, userId);
+          p.status === 200 ? n.bought++ : n.buyTooLate++;
+        }
+      } else if (roll < 0.45) {
         await sleep(randInt(0, 500));
-        await api("DELETE", `/holds/${holdId}`, userId);
+        if (Math.random() < 0.5) {
+          const [a, b] = twoServers();
+          const both = await Promise.all([a, b].map((port) => api("DELETE", `/holds/${holdId}`, userId, undefined, port)));
+          if (both.filter((r) => r.status === 200).length > 1) fail(`Mixed load: hold ${holdId} was released twice`);
+          n.doubled++;
+        } else {
+          await api("DELETE", `/holds/${holdId}`, userId);
+        }
         n.released++;
+      } else if (roll < 0.55) {
+        // Buy and release the same hold at once: exactly one of them may win.
+        await sleep(randInt(0, 500));
+        const [a, b] = twoServers();
+        const [p, r] = await Promise.all([
+          api("POST", `/holds/${holdId}/purchase`, userId, undefined, a),
+          api("DELETE", `/holds/${holdId}`, userId, undefined, b),
+        ]);
+        if (p.status === 200 && r.status === 200) fail(`Mixed load: hold ${holdId} was both bought and released`);
+        if (p.status === 200) n.bought++;
+        n.buyVsRelease++;
       } else if (roll < 0.75) {
         await sleep(randInt(0, 500)); // re-hold: release, then hold a different quantity
         await api("DELETE", `/holds/${holdId}`, userId);
@@ -222,6 +254,9 @@ async function mixedLoad(users: number[]) {
     }
   }));
   console.log(`  ${n.holds} holds: ${n.bought} bought, ${n.buyTooLate} bought too late (409), ${n.released} released, ${n.reheld} re-held, ${n.abandoned} left to expire`);
+  console.log(`  ${n.doubled} purchases or releases sent twice at once, ${n.buyVsRelease} buy-vs-release races on the same hold`);
+  // Safety alone isn't enough: a purchase that always refused would never oversell.
+  if (n.bought === 0) fail("Mixed load: no purchase succeeded");
 }
 
 async function expiryRace(users: number[]) {
@@ -309,6 +344,10 @@ const checked = historyCheck();
 console.log(`  replayed ${checked.holds} holds across ${checked.events} events; sampler took ${samples} snapshots`);
 console.log(`  requests per server: ${PORTS.map((p) => `:${p} ${perPort.get(p)}`).join(", ")}`);
 console.log(`  responses: ${[...statusCounts].sort().map(([s, c]) => `${s}×${c}`).join(", ")}`);
+
+// Refusing everything with 503 would also never oversell.
+const busy = statusCounts.get(503) ?? 0;
+if (busy > requestCount * 0.01) fail(`${busy} of ${requestCount} requests got 503 (busy), more than 1%`);
 
 if (failures.length) {
   console.log(`\nFAIL: ${failures.length} problem(s)${UNSAFE ? " (expected: the negative control caught the unsafe check)" : ""}`);

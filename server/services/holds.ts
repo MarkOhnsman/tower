@@ -74,8 +74,10 @@ function ownLiveHold(userId: number, holdId: number, now: number): Hold {
 export function purchase(userId: number, holdId: number): Ticket[] {
   // Negative control for the proof only (UNSAFE_CHECK=time): a time read before the lock goes stale
   // while we wait, so a hold that expired meanwhile still looks live. The proof must then catch an
-  // oversell. Local lock waits are under 1 ms, too short to hit, so this uses the time from 50 ms
-  // earlier, as if read before a 50 ms wait, the kind of wait a busy onsale can have.
+  // oversell. A plain early read was caught 0 times in 10 runs (local lock waits are too short for a
+  // hold to expire during one), so this uses the time from 50 ms earlier, as if read before a 50 ms
+  // wait. In effect it is a 50 ms grace period after expiry: it shows the proof catches a wrong
+  // expiry boundary.
   const unsafeNow = process.env.UNSAFE_CHECK === "time" ? Date.now() - 50 : undefined;
   return immediate(() => {
     const now = unsafeNow ?? Date.now();
