@@ -1,6 +1,6 @@
 # Tower
 
-A small ticketing app: create events, hold tickets in a timed basket, and buy them. The one rule that matters: **sold + held tickets never exceed an event's capacity**, even under concurrent requests and right as holds expire.
+Did you know a group of giraffes is called a tower? Tower is a small ticketing app: create events, hold tickets in a timed basket, and buy them. The one rule that matters: **sold + held tickets never exceed an event's capacity**, even under concurrent requests and right as holds expire.
 
 Built with Next.js 16 (App Router), TypeScript, SQLite (better-sqlite3) and Bootstrap 5.
 
