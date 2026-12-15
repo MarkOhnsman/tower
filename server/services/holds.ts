@@ -97,6 +97,13 @@ export function release(userId: number, holdId: number): Hold {
   });
 }
 
+// The user's live hold for an event, if any: drives the hold panel on the event page.
+export function liveHoldFor(userId: number, eventId: number): Hold | undefined {
+  return getDb()
+    .prepare(`SELECT ${HOLD_COLUMNS} FROM holds WHERE event_id = @eventId AND user_id = @userId AND ${LIVE}`)
+    .get({ eventId, userId, now: Date.now() }) as Hold | undefined;
+}
+
 export type MyTicket = Ticket & { eventName: string; startsAt: string; purchasedAt: number };
 
 export function myTickets(userId: number): MyTicket[] {

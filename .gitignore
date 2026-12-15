@@ -10,12 +10,3 @@ next-env.d.ts
 *.db-shm
 .env*.local
 .DS_Store
-
-# planning and instruction files: kept local, not committed
-SPEC.md
-BUILD_PLAN.md
-DECISIONS.md
-CLAUDE.md
-WORKLOG.md
-*.pdf
-AGENTS.md

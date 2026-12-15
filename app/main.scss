@@ -1,0 +1,47 @@
+// Theme from TheTower-Vue: its variables, then Bootstrap, then its form-validation rules.
+@import "./variables";
+// Added: the page runs in Bootstrap's dark mode (data-bs-theme="dark" in layout.tsx),
+// which takes its page colours from these.
+$body-bg-dark: $body-bg;
+$body-color-dark: $light;
+@import "bootstrap/scss/bootstrap";
+
+a {
+  text-decoration: none;
+}
+
+input,
+textarea,
+select {
+  &:not(:placeholder-shown) {
+    &:valid {
+      border: 1px solid $success;
+    }
+    &:invalid {
+      border: 1px solid $danger;
+    }
+  }
+}
+
+form:invalid button[type="submit"] {
+  filter: grayscale(1);
+  pointer-events: none;
+}
+
+// The default event image: cover, positioned toward the top so the raised hands stay in frame.
+.event-image {
+  object-fit: cover;
+  object-position: center 20%;
+}
+.banner {
+  height: 260px;
+}
+.event-banner {
+  height: 320px;
+}
+.event-card {
+  height: 220px;
+}
+.event-card-text {
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.85));
+}
