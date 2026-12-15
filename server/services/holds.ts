@@ -40,6 +40,9 @@ export function checkAvailability(eventId: number, now: number): number {
 
 export function hold(userId: number, eventId: number, quantity: unknown): Hold {
   const qty = positiveInt(quantity, "quantity");
+  // Negative control for the proof only (UNSAFE_CHECK=1): checking availability before taking
+  // the lock lets two processes see the same free tickets. The proof must then catch an oversell.
+  const unsafeAvailable = process.env.UNSAFE_CHECK === "1" ? checkAvailability(eventId, Date.now()) : undefined;
   return immediate(() => {
     const now = Date.now(); // read after the lock is taken, so it can't go stale while waiting
     const db = getDb();
@@ -47,7 +50,7 @@ export function hold(userId: number, eventId: number, quantity: unknown): Hold {
       .prepare(`SELECT id FROM holds WHERE event_id = @eventId AND user_id = @userId AND ${LIVE}`)
       .get({ eventId, userId, now });
     if (existing) throw new AppError(409, "You already have tickets on hold for this event");
-    const available = checkAvailability(eventId, now);
+    const available = unsafeAvailable ?? checkAvailability(eventId, now);
     if (qty > available) throw new AppError(409, available === 0 ? "Sold out" : `Only ${available} tickets left`);
     return db
       .prepare(`INSERT INTO holds (event_id, user_id, quantity, expires_at) VALUES (?, ?, ?, ?) RETURNING ${HOLD_COLUMNS}`)

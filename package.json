@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "proof": "node scripts/proof.ts"
   },
   "dependencies": {
     "better-sqlite3": "^13.2.0",
