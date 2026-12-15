@@ -186,11 +186,32 @@ curl -b me.txt -H 'content-type: application/json' -d '{"quantity":2}' localhost
 ```
 
 ## How I worked
-- Had Claude draft a plan and checklist for the buildout, made minor adjustments and changes to the spec including clarity around data models, adding requirements around 'release' function for both testing and usability, adding in clarity around simple preferences (client design, using SQLite vs Postgres, as well as a few things moved to 'if I had more time')
-- Created a testing plan manually then Claude review and expand slightly, which then came additional pruning, then adding additional negative control around release check 
-- Implemented Claude.md Working rules: one commit per phase, and stopping at each gate for human review, this allowed changes under 200 lines of code so they were quickly reviewable, made a few minor changes before continuing. 
-- After building additional manual testing then fresh session Audit catching some additional areas of future improvement and one outstanding bug around the proof testing
 
+I used Claude as my main development tool. I owned the direction, planning, testing strategy and review; Claude wrote essentially all of the implementation code. I worked in small, gated phases so I could review each change before moving on.
+
+### Tools and delegation
+
+- Claude drafted the implementation plan and checklist. I refined the spec: data models, adding a release action, and choices such as SQLite over Postgres.
+- `CLAUDE.md` rules: one commit per phase and a stop for my review before continuing, which kept most changes under 200 lines.
+- Claude implemented each phase; I reviewed the code and directed the next change.
+- I wrote the testing plan, had Claude review and expand it, pruned its suggestions, and added the release check (unsold tickets must come back after holds end).
+
+### What I rejected or corrected
+
+- **A wrong claim about deferred transactions.** An early README draft said a plain `BEGIN` would oversell. Testing showed it fails with `SQLITE_BUSY` instead, which is safe but noisy, so I rewrote the explanation.
+- **A tighter race test that failed for the wrong reason:** its failures came from refused connections, not overselling so it needed re-written.
+- **A flaky test that relied on a blocking pause,** replaced with a more reliable approach.
+- **Gaps in the proof** found in a fresh review session: double submissions and a purchase flow that never succeeds both passed. I added both checks and a 503 limit.
+
+### Design decisions
+
+- Keeping release and timeout distinguishable in the data, for later analytics.
+- Improving imports (example: Google font) so the build and proof work offline.
+- Documenting the hold-size cap as a known risk rather than expanding scope.
+
+### Time
+
+About 4 hours of working time: .5hrs minutes of planning and research, ~3hr implementing and reviewing, .5hrs ReadMe polish.
 
 ## Risk and review
 - Ship on my own review: 
@@ -243,19 +264,41 @@ I'd want to find a solution that helps secure the client while protecting the in
 
 ## With more time
 
-Cut to keep the code small:
+### Known risk
 
-- **Postgres with per-event row locks** for real onsale volume, with the database clock so several app servers agree on expiry
-- **A virtual waiting room**, so buyers are let in to buy in a fair order. Today, whichever request gets the lock next wins, not the first to arrive. A common approach is to shuffle everyone who arrives before the onsale opens (so bots and fast connections gain nothing), then serve later arrivals first come, first served
-- **The low-tickets notice** (the brief's stretch goal): the system proposes it, and a user approves it before it's published
-- **Guest checkout:** a `holders` table so users and guests share one ID, and a per-event switch to turn guests off for high-demand onsales
-- **Changing basket quantity in place,** keeping the original timer (today: release and hold again)
-- **Per-person ticket limits**
-- **Buyer email on tickets,** and an orders table
+- **No cap on hold size.** A hold can be as large as the tickets left, and buying writes one ticket row per ticket inside the write lock. Buying 5 million tickets held the lock for about 18 s (measured), so every other buyer waited or got 503. The fix is a maximum per hold (I'd start at 10, configurable per event).
+
+### Correctness and testing
+
+- **Unit tests with a fixed clock** for `ownLiveHold` and `checkAvailability` at `expires_at − 1`, `expires_at` and `expires_at + 1`. The proof can't hit a 1 ms window over HTTP
+- **Move the `UNSAFE_CHECK` negative controls out of the production service** into a test-only seam
+- **Idempotency keys on purchase,** so a retried request returns the original result
 - **Stop holds once an event has started.** Today, tickets can be held for past events
-- **An on-sale time per event.** Today, sales open as soon as the event is created
-- **Hold analytics:** abandoned carts, holds that timed out before checkout, re-holds before a purchase, and time from hold to purchase. The data already supports these; later, an audit log of every hold change
+
+### Scale
+
+- **Postgres with per-event row locks**, using the database clock so several app servers agree on expiry (see Concurrency)
+- **A virtual waiting room**, so buyers get in in a fair order. Today, whichever request gets the lock next wins, not the first to arrive. One approach: shuffle everyone who arrives before the onsale opens (so bots and fast connections gain nothing), then serve later arrivals first come, first served
 - **Live availability updates** instead of refreshing
+
+### Product
+
+- **Per-person ticket limits**
+- **An on-sale time per event.** Today, sales open as soon as the event is created
+- **Changing basket quantity in place,** keeping the original timer (today: release and hold again)
+- **The low-tickets notice** (the brief's stretch goal): the system proposes it and a person approves it before it's published (see below)
+- **Hold analytics:** abandoned carts, timeouts versus releases, re-holds before purchase, time from hold to purchase. The data already supports these; later, an audit log of every hold change
+- **Guest checkout** via a `holders` table, with a per-event switch to turn it off for high-demand onsales
+- **Buyer email on tickets,** and an orders table
+
+### Foundations
+
 - **Zod schemas** for request bodies and form input, replacing the hand-written checks
-- **Real authentication.** The `userId` cookie can be set by hand to act as another user
-- **A cap on hold size (known risk).** Today a hold can be as large as the tickets left. Buying writes one ticket row per ticket inside the write lock, so one purchase of millions of tickets holds the lock for seconds (about 18 s for 5 million in review), and every other buyer waits or gets 503. The fix is a maximum per hold, which needs a product decision on the number
+
+## Low-tickets notice: basic approach
+
+The brief's stretch goal: the system proposes a notice and a person approves it before it's published. How I'd approach it:
+
+- **Propose:** after a hold or purchase commits, if tickets left fall below a threshold, insert a `proposed` notice into a `notices` table. This runs outside the sale's lock, so it can't slow or break a sale. A unique index allows one open proposal per event, so two servers can't propose twice.
+- **Approve:** the proposal appears on the event page, but only to the event's organiser (or roles with permissions); buyers don't see it. The organiser can edit the text, then approve or reject it. If two people approve at the same moment, only the first counts and the second is told it's already decided. Because held tickets can come back, approval re-checks how many are left and refuses if the notice is no longer true.
+- **Publish:** once approved, the notice shows on the event page and event card for everyone. The system can never publish on its own, and the table records who approved it and when.
