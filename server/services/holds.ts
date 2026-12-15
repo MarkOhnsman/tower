@@ -51,7 +51,7 @@ export function hold(userId: number, eventId: number, quantity: unknown): Hold {
       .get({ eventId, userId, now });
     if (existing) throw new AppError(409, "You already have tickets on hold for this event");
     const available = unsafeAvailable ?? checkAvailability(eventId, now);
-    if (qty > available) throw new AppError(409, available === 0 ? "Sold out" : `Only ${available} tickets left`);
+    if (qty > available) throw new AppError(409, available === 0 ? "Sold out" : `Only ${available} ticket${available === 1 ? "" : "s"} left`);
     return db
       .prepare(`INSERT INTO holds (event_id, user_id, quantity, expires_at) VALUES (?, ?, ?, ?) RETURNING ${HOLD_COLUMNS}`)
       .get(eventId, userId, qty, now + ttlMs()) as Hold;
@@ -95,4 +95,18 @@ export function release(userId: number, holdId: number): Hold {
       .prepare(`UPDATE holds SET status = 'released', expires_at = ? WHERE id = ? RETURNING ${HOLD_COLUMNS}`)
       .get(now, hold.id) as Hold;
   });
+}
+
+export type MyTicket = Ticket & { eventName: string; startsAt: string; purchasedAt: number };
+
+export function myTickets(userId: number): MyTicket[] {
+  return getDb()
+    .prepare(
+      `SELECT t.id, t.event_id AS eventId, t.hold_id AS holdId, t.user_id AS userId, t.created_at AS purchasedAt,
+              e.name AS eventName, e.starts_at AS startsAt
+         FROM tickets t JOIN events e ON e.id = t.event_id
+        WHERE t.user_id = ?
+        ORDER BY e.starts_at, t.id`,
+    )
+    .all(userId) as MyTicket[];
 }
